@@ -347,7 +347,7 @@ def migrate_registered_artifacts(connection, bodega_id=None):
         raise ValueError(
             "migrar-almacen requiere MODEL_STORAGE_BACKEND=s3 y un bucket configurado"
         )
-    filters = ["version <> 'GB_depth3_trees100'", "ruta_artefacto NOT LIKE 's3://%'"]
+    filters = ["version <> 'GB_depth3_trees100'", "LEFT(ruta_artefacto, 5) <> 's3://'"]
     parameters = []
     if bodega_id is not None:
         filters.append("bodega_id = %s")
