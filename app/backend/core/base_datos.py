@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse
 import getpass
 import os
+import time
 
 import pandas as pd
 import psycopg2
@@ -121,8 +122,8 @@ CREATE INDEX IF NOT EXISTS cache_clima_expiracion_idx ON cache_clima (expira_en)
 """
 
 
-def connect():
-    url = os.getenv("DATABASE_URL")
+def connect(url=None):
+    url = url or os.getenv("DATABASE_URL")
     if url:
         return psycopg2.connect(url)
     params = {
@@ -134,6 +135,20 @@ def connect():
     if os.getenv("DB_PASSWORD"):
         params["password"] = os.environ["DB_PASSWORD"]
     return psycopg2.connect(**params)
+
+
+def connect_with_retries(url=None, attempts=6):
+    """Abre PostgreSQL tolerando reinicios breves del servicio administrado."""
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return connect(url)
+        except psycopg2.OperationalError as error:
+            last_error = error
+            if attempt == attempts:
+                break
+            time.sleep(min(2 ** (attempt - 1), 8))
+    raise last_error
 
 
 def initialize(connection):
@@ -287,7 +302,13 @@ def get_predictions(bodega_id, limit=500):
         ORDER BY fecha_creacion DESC
         LIMIT %s
     """
-    with connect() as connection:
+    database_url = (
+        os.getenv("DIRECT_DATABASE_URL")
+        if args.command == "preparar-produccion"
+        else None
+    )
+    connector = connect_with_retries if args.command == "preparar-produccion" else connect
+    with connector(database_url) as connection:
         with connection.cursor() as cursor:
             cursor.execute(query, (bodega_id, int(limit)))
             columns = [item.name for item in cursor.description]

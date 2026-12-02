@@ -67,7 +67,8 @@ Sincronizar `render.yaml`. Render realizará los siguientes cambios:
 
 1. conservará el web service y su disco actual;
 2. activará PgBouncer para PostgreSQL;
-3. conectará `DATABASE_URL` mediante `connectionPoolString`;
+3. conectará la aplicación mediante `connectionPoolString` y usará
+   `connectionString` solamente para la preparación del esquema;
 4. ejecutará `preparar-produccion` una sola vez antes de iniciar las réplicas;
 5. creará `grapesense-worker` con una imagen Python independiente;
 6. configurará el almacenamiento compartido.
