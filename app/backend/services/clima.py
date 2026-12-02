@@ -1,8 +1,10 @@
 """Obtención automática del clima pasado y futuro para una predicción."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
 from urllib.parse import urlencode
 from urllib.request import urlopen
 import json
+import os
 
 import pandas as pd
 
@@ -35,6 +37,65 @@ def summarize(window):
     }
 
 
+def _cache_key(prediction_date, latitude, longitude):
+    value = f"{prediction_date.isoformat()}:{float(latitude):.5f}:{float(longitude):.5f}"
+    return sha256(value.encode("utf-8")).hexdigest()
+
+
+def _cached_climate(cache_key):
+    if os.getenv("CLIMATE_CACHE_ENABLED", "true").lower() not in {"1", "true", "yes"}:
+        return None
+    from ..core.base_datos import connect
+
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT datos FROM cache_clima
+                WHERE cache_key = %s AND expira_en > NOW()
+            """, (cache_key,))
+            row = cursor.fetchone()
+    if row is None:
+        return None
+    payload = row[0]
+    metadata = payload["metadata"]
+    for field in (
+        "clima_pasado_desde", "clima_pasado_hasta",
+        "clima_futuro_desde", "clima_futuro_hasta",
+    ):
+        metadata[field] = date.fromisoformat(metadata[field])
+    metadata["origen_clima"] += " (caché compartida)"
+    return payload["features"], metadata
+
+
+def _store_climate(cache_key, prediction_date, latitude, longitude, features, metadata, historical):
+    if os.getenv("CLIMATE_CACHE_ENABLED", "true").lower() not in {"1", "true", "yes"}:
+        return
+    from psycopg2.extras import Json
+    from ..core.base_datos import connect
+
+    serializable_metadata = {
+        key: value.isoformat() if isinstance(value, date) else value
+        for key, value in metadata.items()
+    }
+    ttl = timedelta(days=30) if historical else timedelta(hours=3)
+    expires = datetime.now(timezone.utc) + ttl
+    with connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                INSERT INTO cache_clima
+                    (cache_key, fecha_medicion, latitud, longitud, datos, expira_en)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (cache_key) DO UPDATE SET
+                    datos = EXCLUDED.datos,
+                    expira_en = EXCLUDED.expira_en,
+                    fecha_actualizacion = NOW()
+            """, (
+                cache_key, prediction_date, latitude, longitude,
+                Json({"features": features, "metadata": serializable_metadata}), expires,
+            ))
+        connection.commit()
+
+
 def obtain_climate(prediction_date, site, latitude=None, longitude=None):
     prediction_date = pd.Timestamp(prediction_date).date()
     if prediction_date > date.today():
@@ -45,6 +106,10 @@ def obtain_climate(prediction_date, site, latitude=None, longitude=None):
         latitude, longitude = SITES[site]
     if not (-90 <= float(latitude) <= 90 and -180 <= float(longitude) <= 180):
         raise ValueError(f"Viñedo desconocido. Opciones: {', '.join(SITES)}")
+    cache_key = _cache_key(prediction_date, latitude, longitude)
+    cached = _cached_climate(cache_key)
+    if cached is not None:
+        return cached
     start = prediction_date - timedelta(days=7)
     end = prediction_date + timedelta(days=6)
     # ERA5 suele publicarse con demora. Para una predicción reciente se usa la
@@ -91,4 +156,8 @@ def obtain_climate(prediction_date, site, latitude=None, longitude=None):
         "origen_clima": origin,
         "url_clima": url,
     }
+    _store_climate(
+        cache_key, prediction_date, latitude, longitude,
+        features, metadata, historical,
+    )
     return features, metadata

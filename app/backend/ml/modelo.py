@@ -1,5 +1,6 @@
 """Núcleo de entrenamiento, evaluación e inferencia de GrapeSense."""
 from pathlib import Path
+from functools import lru_cache
 import argparse
 import json
 
@@ -12,6 +13,8 @@ from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
+
+from .almacen_modelos import artifact_exists, materialize_artifact
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 ROOT = BACKEND_ROOT
@@ -40,11 +43,17 @@ def read_csv(path, require_target=False):
     return data
 
 
-def load_artifact(path=MODEL_PATH):
-    artifact = joblib.load(path)
+@lru_cache(maxsize=64)
+def _load_artifact_cached(reference):
+    artifact = joblib.load(materialize_artifact(reference))
     if artifact["columnas"] != FEATURES:
         raise ValueError("Las columnas del modelo guardado no coinciden con este código")
     return artifact
+
+
+def load_artifact(path=MODEL_PATH):
+    """Carga una versión una sola vez por proceso, desde archivo local o S3."""
+    return _load_artifact_cached(str(path))
 
 
 def predict(artifact, data):
@@ -113,7 +122,7 @@ def predict_date(fecha, variedad, vinedo, brix, ph, acidez, lote_id=None,
                  muestra_id=None, notas="", bodega_id=None, finca_id=None,
                  cuartel_id=None, latitude=None, longitude=None):
     from ..services.clima import obtain_climate
-    from ..core.base_datos import connect, initialize, save_predictions
+    from ..core.base_datos import connect, save_predictions
 
     climate, metadata = obtain_climate(fecha, vinedo, latitude, longitude)
     row = {
@@ -139,7 +148,6 @@ def predict_date(fecha, variedad, vinedo, brix, ph, acidez, lote_id=None,
         "version_datos", artifact.get("candidato", "modelo_final")
     )
     with connect() as connection:
-        initialize(connection)
         prediction_ids = save_predictions(connection, data, predicted, version, notas)
     result = {
         "prediccion_id": prediction_ids[0],
@@ -171,8 +179,8 @@ def load_active_artifact(bodega_id):
                 LIMIT 1
             """, (bodega_id,))
             row = cursor.fetchone()
-    if row and Path(row[1]).exists():
-        return load_artifact(Path(row[1])), row[0]
+    if row and artifact_exists(row[1]):
+        return load_artifact(row[1]), row[0]
     artifact = load_artifact()
     return artifact, artifact.get("candidato", "modelo_final")
 

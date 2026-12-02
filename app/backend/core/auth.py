@@ -12,8 +12,7 @@ from jwt.exceptions import InvalidTokenError
 from pwdlib import PasswordHash
 from pydantic import BaseModel
 
-from .base_datos import connect, initialize
-from .multiempresa import initialize_multitenancy
+from .base_datos import connect
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 SECRET_FILE = BACKEND_ROOT / ".grapesense_secret"
@@ -111,9 +110,6 @@ def create_token(user):
 
 def authenticate(email, password):
     with connect() as connection:
-        initialize(connection)
-        initialize_multitenancy(connection)
-        initialize_platform_admin(connection)
         with connection.cursor() as cursor:
             cursor.execute("""
                 SELECT u.usuario_id, u.bodega_id, u.nombre, u.email, u.rol,
@@ -155,9 +151,6 @@ def get_current_user(
     except (InvalidTokenError, TypeError, ValueError):
         raise credentials_error
     with connect() as connection:
-        initialize(connection)
-        initialize_multitenancy(connection)
-        initialize_platform_admin(connection)
         with connection.cursor() as cursor:
             cursor.execute("""
                 SELECT u.usuario_id, u.bodega_id, u.nombre, u.email, u.rol, b.nombre

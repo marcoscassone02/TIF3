@@ -1,13 +1,14 @@
 """API multiempresa de GrapeSense."""
 from datetime import date, datetime
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Literal
 import math
 import os
 
 import pandas as pd
 import psycopg2
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,11 +24,11 @@ from .core.base_datos import (
     connect, get_prediction, get_predictions, get_sample_summary, get_samples, initialize,
 )
 from .ml.modelo import MODEL_PATH, predict_date
+from .ml.almacen_modelos import storage_status
 from .services.importacion_muestras import import_samples
 from .services.gestion_muestras import delete_sample, update_sample
 from .ml.entrenamiento_bodega import (
     activate_model, create_training_job, get_latest_training_job, readiness,
-    run_training_job,
 )
 from .services.seguimientos import (
     add_measurement, close_followup, create_followup, delete_followup,
@@ -40,6 +41,9 @@ from .core.multiempresa import (
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND_DIST = ROOT.parent / "frontend" / "dist"
+_PREPARE_LOCK = Lock()
+_PREPARED = False
+_DEFAULT_BODEGA_ID = None
 AdminUser = Annotated[CurrentUser, Depends(require_roles("superadmin", "admin"))]
 PlatformAdmin = Annotated[CurrentUser, Depends(require_roles("superadmin"))]
 PredictionUser = Annotated[CurrentUser, Depends(require_roles("superadmin", "admin", "usuario"))]
@@ -156,16 +160,45 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[origin.strip() for origin in origins],
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
 def prepare(connection):
-    initialize(connection)
-    default_id = initialize_multitenancy(connection)
-    initialize_platform_admin(connection)
-    return default_id
+    global _PREPARED, _DEFAULT_BODEGA_ID
+    if _PREPARED:
+        return _DEFAULT_BODEGA_ID
+    with _PREPARE_LOCK:
+        if not _PREPARED:
+            run_schema = os.getenv("RUN_SCHEMA_ON_STARTUP", "true").lower() in {
+                "1", "true", "yes",
+            }
+            if run_schema:
+                initialize(connection)
+                _DEFAULT_BODEGA_ID = initialize_multitenancy(connection)
+                initialize_platform_admin(connection)
+            else:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT bodega_id FROM bodegas WHERE slug = %s",
+                        (DEFAULT_SLUG,),
+                    )
+                    row = cursor.fetchone()
+                if row is None:
+                    raise RuntimeError(
+                        "El esquema no fue preparado; ejecuta preparar-produccion"
+                    )
+                _DEFAULT_BODEGA_ID = row[0]
+            _PREPARED = True
+    return _DEFAULT_BODEGA_ID
+
+
+@app.on_event("startup")
+def prepare_on_startup():
+    """Aplica el esquema una vez al iniciar cada réplica."""
+    with connect() as connection:
+        prepare(connection)
 
 
 def serialize(value):
@@ -194,7 +227,13 @@ def health():
                 cursor.fetchone()
     except Exception as error:
         raise HTTPException(status_code=503, detail=f"PostgreSQL no responde: {error}") from error
-    return {"status": "ok", "database": "connected", "model": MODEL_PATH.exists()}
+    return {
+        "status": "ok",
+        "database": "connected",
+        "model": MODEL_PATH.exists(),
+        "base_model": MODEL_PATH.exists(),
+        "model_storage": storage_status(),
+    }
 
 
 @app.get("/api/auth/status")
@@ -531,12 +570,11 @@ def model_readiness(user: AdminUser):
 
 
 @app.post("/api/admin/models/train", status_code=202)
-def train_model(background_tasks: BackgroundTasks, user: PlatformAdmin):
+def train_model(user: PlatformAdmin):
     try:
         with connect() as connection:
             prepare(connection)
             job = create_training_job(connection, user.bodega_id, user.usuario_id)
-        background_tasks.add_task(run_training_job, job["entrenamiento_id"])
         return job
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error

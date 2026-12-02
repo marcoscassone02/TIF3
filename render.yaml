@@ -7,12 +7,13 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /api/health
+    preDeployCommand: python -m app.backend.core.base_datos preparar-produccion
     autoDeployTrigger: commit
     envVars:
       - key: DATABASE_URL
         fromDatabase:
           name: grapesense-db
-          property: connectionString
+          property: connectionPoolString
       - key: GRAPESENSE_SECRET_KEY
         generateValue: true
       - key: GRAPESENSE_PLATFORM_ADMIN_NAME
@@ -21,14 +22,78 @@ services:
         value: marcos123@gmail.com
       - key: GRAPESENSE_PLATFORM_ADMIN_PASSWORD
         sync: false
-      - key: MODEL_STORAGE_DIR
-        value: /var/data/models
+      - key: MODEL_STORAGE_BACKEND
+        value: s3
+      - key: MODEL_STORAGE_BUCKET
+        sync: false
+      - key: MODEL_STORAGE_PREFIX
+        value: grapesense/modelos
+      - key: MODEL_STORAGE_ENDPOINT_URL
+        sync: false
+      - key: MODEL_STORAGE_ADDRESSING_STYLE
+        value: path
+      - key: AWS_DEFAULT_REGION
+        value: auto
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
       - key: PYTHONUNBUFFERED
         value: "1"
+      - key: RUN_SCHEMA_ON_STARTUP
+        value: "false"
+    # Etapa de migración: se conserva temporalmente para copiar a S3 los
+    # modelos existentes. Debe retirarse después de ejecutar migrar-almacen.
     disk:
       name: grapesense-models
       mountPath: /var/data/models
       sizeGB: 1
+
+  - type: worker
+    name: grapesense-worker
+    runtime: docker
+    plan: 0.5c-512mb
+    region: virginia
+    dockerfilePath: ./Dockerfile.worker
+    dockerContext: .
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: grapesense-db
+          property: connectionPoolString
+      - key: MODEL_STORAGE_BACKEND
+        value: s3
+      - key: MODEL_STORAGE_BUCKET
+        fromService:
+          name: grapesense
+          type: web
+          envVarKey: MODEL_STORAGE_BUCKET
+      - key: MODEL_STORAGE_PREFIX
+        value: grapesense/modelos
+      - key: MODEL_STORAGE_ENDPOINT_URL
+        fromService:
+          name: grapesense
+          type: web
+          envVarKey: MODEL_STORAGE_ENDPOINT_URL
+      - key: MODEL_STORAGE_ADDRESSING_STYLE
+        value: path
+      - key: AWS_DEFAULT_REGION
+        value: auto
+      - key: AWS_ACCESS_KEY_ID
+        fromService:
+          name: grapesense
+          type: web
+          envVarKey: AWS_ACCESS_KEY_ID
+      - key: AWS_SECRET_ACCESS_KEY
+        fromService:
+          name: grapesense
+          type: web
+          envVarKey: AWS_SECRET_ACCESS_KEY
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: RUN_SCHEMA_ON_STARTUP
+        value: "false"
 
 databases:
   - name: grapesense-db
@@ -37,4 +102,5 @@ databases:
     plan: 0.1c-256mb
     region: virginia
     diskSizeGB: 1
+    connectionPool: pgbouncer
     ipAllowList: []

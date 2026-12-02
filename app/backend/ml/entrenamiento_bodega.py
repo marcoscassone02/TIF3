@@ -3,8 +3,8 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import os
 import re
+import tempfile
 
 import joblib
 import numpy as np
@@ -12,11 +12,14 @@ import pandas as pd
 from psycopg2.extras import Json, RealDictCursor
 
 from .modelo import FEATURES, TARGET, evaluation_metrics, fit_model, predict
+from .almacen_modelos import (
+    artifact_exists,
+    delete_artifact,
+    publish_artifact,
+    storage_status,
+    verify_storage,
+)
 
-BACKEND_ROOT = Path(__file__).resolve().parents[1]
-# En producción, esta ruta apunta al disco persistente del proveedor. El modelo
-# base sigue versionado dentro de la aplicación y funciona como respaldo.
-MODELS_DIR = Path(os.getenv("MODEL_STORAGE_DIR", BACKEND_ROOT / "modelos"))
 MIN_TRAIN_SAMPLES = 30
 MIN_EVALUATION_SAMPLES = 12
 SMALL_LATEST_VINTAGE = 150
@@ -139,9 +142,6 @@ def _train_candidate(connection, bodega_id, data, model_name=None):
     training, evaluation, policy = split_samples(data, bodega_id)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     version = f"GB_{_safe_name(winery[0])}_{timestamp}"
-    directory = MODELS_DIR / f"bodega_{bodega_id}"
-    directory.mkdir(parents=True, exist_ok=True)
-    model_path = directory / f"{version}.joblib"
     evaluation_columns = [
         "muestra_id", "lote_id", "vendimia", "fecha_medicion", "tipo_muestra",
         *FEATURES, TARGET,
@@ -157,23 +157,26 @@ def _train_candidate(connection, bodega_id, data, model_name=None):
         "ids_entrenamiento": training["muestra_id"].tolist(),
         "ids_evaluacion": evaluation["muestra_id"].tolist(),
     }
-    artifact = fit_model(
-        training, model_path, version,
-        sorted(int(year) for year in training["vendimia"].unique()), metadata,
-    )
-    predicted = predict(artifact, evaluation)
-    model_metrics = evaluation_metrics(evaluation, predicted)
-    model_metrics.update({
-        "politica": policy,
-        "fuente_entrenamiento": "PostgreSQL / muestras_uva",
-        "vendimias_entrenamiento": artifact["entrenamiento_vendimias"],
-        "vendimias_evaluacion": artifact["vendimias_evaluacion"],
-        "entrenamiento_muestras": int(len(training)),
-        "entrenamiento_lotes": int(training.groupby(["vendimia", "lote_id"]).ngroups),
-        "evaluacion_lotes": artifact["lotes_evaluacion"],
-    })
-    artifact["metricas_evaluacion"] = model_metrics
-    joblib.dump(artifact, model_path)
+    with tempfile.TemporaryDirectory(prefix="grapesense-entrenamiento-") as temporary_dir:
+        model_path = Path(temporary_dir) / f"{version}.joblib"
+        artifact = fit_model(
+            training, model_path, version,
+            sorted(int(year) for year in training["vendimia"].unique()), metadata,
+        )
+        predicted = predict(artifact, evaluation)
+        model_metrics = evaluation_metrics(evaluation, predicted)
+        model_metrics.update({
+            "politica": policy,
+            "fuente_entrenamiento": "PostgreSQL / muestras_uva",
+            "vendimias_entrenamiento": artifact["entrenamiento_vendimias"],
+            "vendimias_evaluacion": artifact["vendimias_evaluacion"],
+            "entrenamiento_muestras": int(len(training)),
+            "entrenamiento_lotes": int(training.groupby(["vendimia", "lote_id"]).ngroups),
+            "evaluacion_lotes": artifact["lotes_evaluacion"],
+        })
+        artifact["metricas_evaluacion"] = model_metrics
+        joblib.dump(artifact, model_path)
+        artifact_reference = publish_artifact(model_path, bodega_id, version)
     try:
         with connection.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("""
@@ -184,14 +187,14 @@ def _train_candidate(connection, bodega_id, data, model_name=None):
                 RETURNING modelo_bodega_id, nombre, version, vendimias_entrenamiento,
                           metricas, activo, fecha_entrenamiento
             """, (
-                bodega_id, candidate_name, version, str(model_path),
+                bodega_id, candidate_name, version, artifact_reference,
                 ", ".join(map(str, artifact["entrenamiento_vendimias"])), Json(model_metrics),
             ))
             registered = cursor.fetchone()
         connection.commit()
     except Exception:
         connection.rollback()
-        model_path.unlink(missing_ok=True)
+        delete_artifact(artifact_reference)
         raise
     return dict(registered)
 
@@ -241,48 +244,77 @@ def get_latest_training_job(connection, bodega_id):
     return dict(job) if job else None
 
 
-def run_training_job(job_id):
-    """Ejecuta un trabajo registrado usando una conexión independiente."""
-    from ..core.base_datos import connect, initialize
-    from ..core.multiempresa import initialize_multitenancy
+def recover_stale_training_jobs(connection, timeout_minutes=60):
+    """Reencola trabajos interrumpidos; después de tres intentos los detiene."""
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            UPDATE entrenamientos_modelo
+            SET estado = CASE WHEN intentos >= 3 THEN 'error' ELSE 'pendiente' END,
+                mensaje_error = CASE
+                    WHEN intentos >= 3 THEN 'El worker se interrumpió tres veces'
+                    ELSE 'Trabajo recuperado después de una interrupción'
+                END,
+                fecha_inicio = NULL,
+                fecha_fin = CASE WHEN intentos >= 3 THEN NOW() ELSE NULL END
+            WHERE estado = 'entrenando'
+              AND fecha_inicio < NOW() - (%s * INTERVAL '1 minute')
+        """, (int(timeout_minutes),))
+        recovered = cursor.rowcount
+    connection.commit()
+    return recovered
 
+
+def claim_next_training_job(connection):
+    """Reserva atómicamente un trabajo para uno de los workers concurrentes."""
+    with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute("""
+            WITH siguiente AS (
+                SELECT entrenamiento_id
+                FROM entrenamientos_modelo
+                WHERE estado = 'pendiente' AND intentos < 3
+                ORDER BY fecha_solicitud, entrenamiento_id
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            UPDATE entrenamientos_modelo trabajo
+            SET estado = 'entrenando', fecha_inicio = NOW(), fecha_fin = NULL,
+                mensaje_error = NULL, intentos = trabajo.intentos + 1
+            FROM siguiente
+            WHERE trabajo.entrenamiento_id = siguiente.entrenamiento_id
+            RETURNING trabajo.entrenamiento_id, trabajo.bodega_id, trabajo.intentos
+        """)
+        job = cursor.fetchone()
+    connection.commit()
+    return dict(job) if job else None
+
+
+def process_claimed_training_job(job):
+    """Entrena un trabajo ya reservado y conserva el error para auditoría."""
+    from ..core.base_datos import connect
+
+    job_id = job["entrenamiento_id"]
     try:
         with connect() as connection:
-            initialize(connection)
-            initialize_multitenancy(connection)
-            with connection.cursor(cursor_factory=RealDictCursor) as cursor:
-                cursor.execute("""
-                    UPDATE entrenamientos_modelo
-                    SET estado = 'entrenando', fecha_inicio = NOW(), mensaje_error = NULL
-                    WHERE entrenamiento_id = %s AND estado = 'pendiente'
-                    RETURNING bodega_id
-                """, (job_id,))
-                job = cursor.fetchone()
-            connection.commit()
-            if job is None:
-                return
             model = train_winery_model(connection, job["bodega_id"])
             with connection.cursor() as cursor:
                 cursor.execute("""
                     UPDATE entrenamientos_modelo
-                    SET estado = 'completado', modelo_bodega_id = %s, fecha_fin = NOW()
-                    WHERE entrenamiento_id = %s
+                    SET estado = 'completado', modelo_bodega_id = %s,
+                        fecha_fin = NOW(), mensaje_error = NULL
+                    WHERE entrenamiento_id = %s AND estado = 'entrenando'
                 """, (model["modelo_bodega_id"], job_id))
             connection.commit()
+        return True
     except Exception as error:
-        try:
-            with connect() as connection:
-                initialize(connection)
-                initialize_multitenancy(connection)
-                with connection.cursor() as cursor:
-                    cursor.execute("""
-                        UPDATE entrenamientos_modelo
-                        SET estado = 'error', mensaje_error = %s, fecha_fin = NOW()
-                        WHERE entrenamiento_id = %s
-                    """, (str(error)[:2000], job_id))
-                connection.commit()
-        except Exception:
-            pass
+        with connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    UPDATE entrenamientos_modelo
+                    SET estado = 'error', mensaje_error = %s, fecha_fin = NOW()
+                    WHERE entrenamiento_id = %s
+                """, (str(error)[:2000], job_id))
+            connection.commit()
+        return False
 
 
 def activate_model(connection, bodega_id, model_id):
@@ -295,7 +327,7 @@ def activate_model(connection, bodega_id, model_id):
         model = cursor.fetchone()
         if model is None:
             raise ValueError("El modelo no pertenece a la bodega seleccionada")
-        if not Path(model["ruta_artefacto"]).exists():
+        if not artifact_exists(model["ruta_artefacto"]):
             raise ValueError("No se encuentra el archivo de este modelo")
         cursor.execute("UPDATE modelos_bodega SET activo = FALSE WHERE bodega_id = %s", (bodega_id,))
         cursor.execute("""
@@ -307,6 +339,54 @@ def activate_model(connection, bodega_id, model_id):
         activated = cursor.fetchone()
     connection.commit()
     return dict(activated)
+
+
+def migrate_registered_artifacts(connection, bodega_id=None):
+    """Copia modelos locales existentes al almacén compartido sin activarlos."""
+    if not storage_status()["shared"]:
+        raise ValueError(
+            "migrar-almacen requiere MODEL_STORAGE_BACKEND=s3 y un bucket configurado"
+        )
+    filters = ["version <> 'GB_depth3_trees100'", "ruta_artefacto NOT LIKE 's3://%'"]
+    parameters = []
+    if bodega_id is not None:
+        filters.append("bodega_id = %s")
+        parameters.append(int(bodega_id))
+    with connection.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute(f"""
+            SELECT modelo_bodega_id, bodega_id, version, ruta_artefacto
+            FROM modelos_bodega
+            WHERE {' AND '.join(filters)}
+            ORDER BY modelo_bodega_id
+        """, parameters)
+        models = cursor.fetchall()
+
+    migrated = []
+    missing = []
+    for model in models:
+        local_path = Path(model["ruta_artefacto"])
+        if not local_path.is_file():
+            missing.append({
+                "modelo_bodega_id": model["modelo_bodega_id"],
+                "ruta": str(local_path),
+            })
+            continue
+        reference = publish_artifact(local_path, model["bodega_id"], model["version"])
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE modelos_bodega SET ruta_artefacto = %s
+                WHERE modelo_bodega_id = %s AND ruta_artefacto = %s
+            """, (reference, model["modelo_bodega_id"], str(local_path)))
+            updated = cursor.rowcount == 1
+        connection.commit()
+        if updated:
+            migrated.append({
+                "modelo_bodega_id": model["modelo_bodega_id"],
+                "referencia": reference,
+            })
+        else:
+            delete_artifact(reference)
+    return {"migrados": migrated, "no_encontrados": missing}
 
 
 def _json_default(value):
@@ -331,7 +411,20 @@ def main():
     activate_parser = commands.add_parser("activar", help="Activa un candidato registrado")
     activate_parser.add_argument("--bodega", type=int, required=True)
     activate_parser.add_argument("--modelo", type=int, required=True)
+    migrate_parser = commands.add_parser(
+        "migrar-almacen",
+        help="Copia modelos locales registrados al almacenamiento compartido",
+    )
+    migrate_parser.add_argument("--bodega", type=int)
+    commands.add_parser(
+        "verificar-almacen",
+        help="Prueba escritura, lectura y borrado en el almacén de modelos",
+    )
     args = parser.parse_args()
+
+    if args.command == "verificar-almacen":
+        print(json.dumps(verify_storage(), ensure_ascii=False, indent=2))
+        return
 
     from ..core.base_datos import connect, initialize
     from ..core.multiempresa import initialize_multitenancy
@@ -349,11 +442,13 @@ def main():
             result = train_winery_model(connection, args.bodega, args.nombre)
         elif args.command == "activar":
             result = activate_model(connection, args.bodega, args.modelo)
+        elif args.command == "migrar-almacen":
+            result = migrate_registered_artifacts(connection, args.bodega)
         else:
             with connection.cursor(cursor_factory=RealDictCursor) as cursor:
                 cursor.execute("""
-                    SELECT modelo_bodega_id, nombre, version, vendimias_entrenamiento,
-                           metricas, activo, fecha_entrenamiento
+                    SELECT modelo_bodega_id, nombre, version, ruta_artefacto,
+                           vendimias_entrenamiento, metricas, activo, fecha_entrenamiento
                     FROM modelos_bodega WHERE bodega_id = %s
                     ORDER BY fecha_creacion DESC
                 """, (args.bodega,))

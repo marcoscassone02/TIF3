@@ -107,6 +107,17 @@ CREATE INDEX IF NOT EXISTS predicciones_uva_lote_fecha_idx
     ON predicciones_uva (lote_id, fecha_medicion DESC);
 CREATE INDEX IF NOT EXISTS predicciones_uva_creacion_idx
     ON predicciones_uva (fecha_creacion DESC);
+
+CREATE TABLE IF NOT EXISTS cache_clima (
+    cache_key TEXT PRIMARY KEY,
+    fecha_medicion DATE NOT NULL,
+    latitud DOUBLE PRECISION NOT NULL,
+    longitud DOUBLE PRECISION NOT NULL,
+    datos JSONB NOT NULL,
+    expira_en TIMESTAMPTZ NOT NULL,
+    fecha_actualizacion TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS cache_clima_expiracion_idx ON cache_clima (expira_en);
 """
 
 
@@ -277,7 +288,6 @@ def get_predictions(bodega_id, limit=500):
         LIMIT %s
     """
     with connect() as connection:
-        initialize(connection)
         with connection.cursor() as cursor:
             cursor.execute(query, (bodega_id, int(limit)))
             columns = [item.name for item in cursor.description]
@@ -286,7 +296,6 @@ def get_predictions(bodega_id, limit=500):
 
 def get_prediction(bodega_id, prediction_id):
     with connect() as connection:
-        initialize(connection)
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT * FROM predicciones_uva WHERE bodega_id = %s AND prediccion_id = %s",
@@ -331,7 +340,6 @@ def get_samples(bodega_id, limit=100, offset=0, vendimia=None, variedad=None, vi
         LIMIT %s OFFSET %s
     """
     with connect() as connection:
-        initialize(connection)
         with connection.cursor() as cursor:
             cursor.execute(f"SELECT COUNT(*) FROM muestras_uva{where}", parameters)
             total = cursor.fetchone()[0]
@@ -343,7 +351,6 @@ def get_samples(bodega_id, limit=100, offset=0, vendimia=None, variedad=None, vi
 
 def get_sample_summary(bodega_id):
     with connect() as connection:
-        initialize(connection)
         with connection.cursor() as cursor:
             cursor.execute("""
                 SELECT vendimia, COUNT(*)::integer, COUNT(DISTINCT lote_id)::integer,
@@ -383,6 +390,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("inicializar", help="Crea tablas e índices")
+    commands.add_parser(
+        "preparar-produccion",
+        help="Aplica el esquema y configura la cuenta administrada",
+    )
     commands.add_parser("importar-historico", help="Carga 2022, 2023 y 2024")
     add_parser = commands.add_parser("agregar", help="Almacena o actualiza un CSV")
     add_parser.add_argument("csv")
@@ -393,7 +404,10 @@ def main():
         initialize(connection)
         from .multiempresa import initialize_multitenancy
         initialize_multitenancy(connection)
-        if args.command == "importar-historico":
+        if args.command == "preparar-produccion":
+            from .auth import initialize_platform_admin
+            initialize_platform_admin(connection)
+        elif args.command == "importar-historico":
             import_history(connection)
         elif args.command == "agregar":
             upsert_csv(connection, args.csv, args.bodega)
@@ -401,6 +415,8 @@ def main():
             show_summary(connection)
     if args.command == "inicializar":
         print("Tablas muestras_uva y predicciones_uva e índices preparados.")
+    elif args.command == "preparar-produccion":
+        print("Esquema y cuenta administrada preparados para producción.")
 
 
 if __name__ == "__main__":

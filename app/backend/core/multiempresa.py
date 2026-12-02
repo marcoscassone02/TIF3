@@ -93,10 +93,14 @@ CREATE TABLE IF NOT EXISTS entrenamientos_modelo (
         CHECK (estado IN ('pendiente', 'entrenando', 'completado', 'error')),
     modelo_bodega_id BIGINT REFERENCES modelos_bodega(modelo_bodega_id),
     mensaje_error TEXT,
+    intentos SMALLINT NOT NULL DEFAULT 0,
     fecha_solicitud TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     fecha_inicio TIMESTAMPTZ,
     fecha_fin TIMESTAMPTZ
 );
+
+ALTER TABLE entrenamientos_modelo
+    ADD COLUMN IF NOT EXISTS intentos SMALLINT NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS seguimientos_uva (
     seguimiento_id BIGSERIAL PRIMARY KEY,
@@ -203,7 +207,6 @@ def initialize_multitenancy(connection):
 
 
 def bootstrap_required(connection):
-    initialize_multitenancy(connection)
     with connection.cursor() as cursor:
         cursor.execute("SELECT 1 FROM usuarios WHERE rol = 'superadmin' AND activo LIMIT 1")
         return cursor.fetchone() is None

@@ -13,6 +13,7 @@ cd "$PROJECT_DIR"
 echo "[1/4] Verificando sintaxis del backend"
 "$PYTHON_BIN" -m py_compile \
   app/backend/api.py \
+  app/backend/worker.py \
   app/backend/core/*.py \
   app/backend/ml/*.py \
   app/backend/services/*.py

@@ -4,14 +4,18 @@ GrapeSense es una plataforma web multiempresa para el seguimiento de la maduraci
 
 ## Estado del proyecto
 
-La aplicación se encuentra desplegada en **Render** mediante una imagen Docker y utiliza los siguientes recursos de producción:
+La aplicación se encuentra desplegada en **Render** mediante una imagen Docker. El repositorio incorpora una evolución preparada para escalamiento horizontal:
 
 **Aplicación en producción:** [https://grapesense.onrender.com/](https://grapesense.onrender.com/)
 
-- un servicio web que ejecuta React y FastAPI;
+- un servicio web sin estado que ejecuta React y FastAPI y admite varias réplicas;
 - una base PostgreSQL administrada por Render;
-- un disco persistente para conservar los modelos entrenados de cada bodega;
+- PgBouncer para compartir eficientemente las conexiones a PostgreSQL;
+- almacenamiento S3-compatible compartido para los modelos de cada bodega;
+- un background worker independiente para los entrenamientos;
 - conexión con Open-Meteo para obtener clima histórico y pronósticos.
+
+El paso desde el disco persistente anterior se realiza en dos despliegues para no perder artefactos. `render.yaml` conserva temporalmente el disco durante la migración y `render-horizontal.yaml` describe la configuración final sin disco. Los pasos se encuentran en [`DEPLOY_RENDER.md`](DEPLOY_RENDER.md).
 
 El estado del servicio puede comprobarse mediante [https://grapesense.onrender.com/api/health](https://grapesense.onrender.com/api/health).
 
@@ -37,33 +41,36 @@ El estado del servicio puede comprobarse mediante [https://grapesense.onrender.c
 Usuarios
    │ HTTPS
    ▼
-Render · Servicio web Docker
-   ├── React + TypeScript      Interfaz web
-   ├── FastAPI                 API, autenticación y servicios
-   └── scikit-learn            Entrenamiento e inferencia
+Render · Balanceador HTTPS
+   ├── Réplica web 1 · React + FastAPI + inferencia
+   ├── Réplica web 2 · React + FastAPI + inferencia
+   └── Réplica web N · React + FastAPI + inferencia
           │
-          ├── PostgreSQL administrado
-          │      Usuarios, bodegas, muestras, seguimientos,
-          │      predicciones, métricas y estados de entrenamiento
+          ├── PgBouncer → PostgreSQL administrado
+          │      Datos multiempresa, predicciones, caché climática,
+          │      metadatos y cola durable de entrenamientos
           │
-          ├── Disco persistente /var/data/models
-          │      Modelos entrenados por bodega
+          ├── Almacenamiento S3-compatible
+          │      Modelos Joblib versionados y compartidos
+          │
+          ├── Background worker
+          │      Entrenamiento y evaluación fuera de la API
           │
           └── Open-Meteo
                  Clima histórico y pronóstico semanal
 ```
 
-React se compila como una aplicación estática y FastAPI sirve tanto la interfaz como los endpoints. De esta forma, GrapeSense funciona mediante un único servicio web. PostgreSQL y el almacenamiento de modelos permanecen separados de la imagen Docker, por lo que una actualización del código no elimina los datos ni los modelos entrenados.
+React se compila como una aplicación estática y FastAPI sirve la interfaz y los endpoints. Cada réplica es intercambiable: los datos se encuentran en PostgreSQL y los modelos en almacenamiento de objetos. Render puede distribuir solicitudes entre varias instancias porque ninguna depende de un disco propio. Los modelos se descargan una vez y se mantienen en la caché local de cada proceso.
 
 ## Tecnologías
 
 - **Frontend:** React, TypeScript, Vite, Recharts, Lucide y CSS.
 - **Backend:** FastAPI, Python, Pydantic y Uvicorn.
 - **Aprendizaje automático:** scikit-learn, pandas, NumPy y Joblib.
-- **Persistencia:** PostgreSQL y psycopg2.
+- **Persistencia:** PostgreSQL, psycopg2 y almacenamiento S3-compatible mediante Boto3.
 - **Seguridad:** JWT y autorización basada en roles.
 - **Clima:** Open-Meteo.
-- **Despliegue:** Docker y Render.
+- **Despliegue:** Docker, Render Web Service, Render Background Worker y PgBouncer.
 
 ## Estructura del repositorio
 
@@ -72,8 +79,9 @@ Tesis/
 ├── app/
 │   ├── backend/
 │   │   ├── api.py                 # endpoints de la aplicación
+│   │   ├── worker.py              # trabajos durables de entrenamiento
 │   │   ├── core/                  # PostgreSQL, autenticación y multiempresa
-│   │   ├── ml/                    # entrenamiento, inferencia y análisis
+│   │   ├── ml/                    # entrenamiento, inferencia, análisis y almacenamiento
 │   │   ├── services/              # clima, muestras, importación y seguimientos
 │   │   ├── datos/                 # datos de referencia del modelo base
 │   │   └── modelos/
@@ -90,7 +98,9 @@ Tesis/
 │   ├── verificar_proyecto.sh      # verificación integral
 │   └── respaldo_postgresql.sh     # respaldo privado de PostgreSQL
 ├── Dockerfile                     # imagen de producción
-├── render.yaml                    # recursos y variables de Render
+├── Dockerfile.worker              # imagen Python del worker
+├── render.yaml                    # despliegue transitorio para migrar los modelos
+├── render-horizontal.yaml         # despliegue final horizontal sin disco
 ├── requirements.txt               # dependencias Python
 └── DEPLOY_RENDER.md               # guía de despliegue y operación
 ```
@@ -160,7 +170,7 @@ La política automática evita compartir un mismo lote entre entrenamiento y eva
 - si la vendimia más reciente tiene menos de 150 mediciones, incorpora un tercio de los lotes de la anterior;
 - exige al menos 30 mediciones para entrenamiento y 12 para evaluación.
 
-Desde **Administración → Modelos de la bodega**, el administrador de plataforma puede iniciar un entrenamiento sin bloquear el uso de la aplicación. El trabajo muestra los estados:
+Desde **Administración → Modelos de la bodega**, el administrador de plataforma puede iniciar un entrenamiento sin bloquear el uso de la aplicación. La API registra el trabajo en PostgreSQL y un background worker lo reclama mediante bloqueo transaccional. Esto permite ejecutar más de un worker sin procesar dos veces el mismo trabajo. El trabajo muestra los estados:
 
 ```text
 Pendiente → Entrenando → Candidato generado
@@ -225,7 +235,9 @@ Las entidades principales son:
 - `modelos_bodega`: versiones candidatas y activas;
 - `entrenamientos_modelo`: estado de los entrenamientos iniciados desde la aplicación.
 
-Los datos se conservan en PostgreSQL administrado. Los archivos Joblib generados por cada bodega se guardan en `/var/data/models`, dentro del disco persistente asociado al servicio de Render.
+Los datos se conservan en PostgreSQL administrado. Los archivos Joblib generados por cada bodega se publican con una clave versionada en un bucket S3-compatible. La ruta `s3://...` se registra en `modelos_bodega`; cada réplica descarga el modelo activo a una caché efímera y lo reutiliza en memoria.
+
+La tabla `cache_clima` comparte entre réplicas las respuestas climáticas. Los datos históricos se conservan durante treinta días y los pronósticos durante tres horas para no utilizar indefinidamente una previsión desactualizada.
 
 ## Roles
 
@@ -235,14 +247,16 @@ Los datos se conservan en PostgreSQL administrado. Los archivos Joblib generados
 
 ## Despliegue y actualizaciones
 
-La infraestructura está declarada en [`render.yaml`](render.yaml):
+La infraestructura se encuentra declarada en dos etapas:
 
-- servicio web Docker `grapesense`;
-- PostgreSQL administrado `grapesense-db`;
-- disco persistente `grapesense-models`;
-- variables seguras `DATABASE_URL`, `GRAPESENSE_SECRET_KEY`, `MODEL_STORAGE_DIR` y las credenciales iniciales del administrador de plataforma.
+- [`render.yaml`](render.yaml) agrega S3, PgBouncer y el worker, pero conserva temporalmente el disco para migrar los modelos existentes;
+- [`render-horizontal.yaml`](render-horizontal.yaml) elimina el disco y permite aumentar `numInstances` o configurar autoscaling;
+- PostgreSQL conserva todos los datos y funciona como cola durable de entrenamiento;
+- las credenciales del bucket y de la plataforma se configuran como variables secretas de Render.
 
-Render construye el frontend, instala el backend e inicia Uvicorn a partir del [`Dockerfile`](Dockerfile). Los cambios publicados en la rama conectada generan una nueva imagen y un nuevo despliegue, conservando la base y el disco de modelos.
+Render construye el frontend, instala el backend e inicia Uvicorn a partir del [`Dockerfile`](Dockerfile). El [`Dockerfile.worker`](Dockerfile.worker) reutiliza el mismo código Python sin incorporar el frontend y ejecuta `python -m app.backend.worker`. Los cambios publicados en la rama conectada reconstruyen ambos servicios.
+
+Antes de iniciar las nuevas réplicas, Render ejecuta `preparar-produccion` como `preDeployCommand`. Las tablas y migraciones se aplican una sola vez; los procesos web y el worker arrancan con `RUN_SCHEMA_ON_STARTUP=false` y no compiten ejecutando DDL durante el escalamiento.
 
 La guía de operación, migración y respaldo está disponible en [`DEPLOY_RENDER.md`](DEPLOY_RENDER.md).
 
@@ -272,7 +286,7 @@ cd ../..
 
 Configurar `DATABASE_URL` o las variables `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST` y `DB_PORT`. La plantilla [`.env.example`](.env.example) contiene un ejemplo sin secretos reales.
 
-Inicializar PostgreSQL y ejecutar la plataforma:
+Inicializar PostgreSQL y ejecutar la plataforma. El script inicia tanto el worker como la API:
 
 ```bash
 python -m app.backend.core.base_datos inicializar
