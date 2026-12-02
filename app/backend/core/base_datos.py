@@ -302,13 +302,7 @@ def get_predictions(bodega_id, limit=500):
         ORDER BY fecha_creacion DESC
         LIMIT %s
     """
-    database_url = (
-        os.getenv("DIRECT_DATABASE_URL")
-        if args.command == "preparar-produccion"
-        else None
-    )
-    connector = connect_with_retries if args.command == "preparar-produccion" else connect
-    with connector(database_url) as connection:
+    with connect() as connection:
         with connection.cursor() as cursor:
             cursor.execute(query, (bodega_id, int(limit)))
             columns = [item.name for item in cursor.description]
@@ -421,7 +415,13 @@ def main():
     add_parser.add_argument("--bodega", type=int, required=True, help="ID de la bodega propietaria")
     commands.add_parser("resumen", help="Muestra cantidad de muestras por vendimia")
     args = parser.parse_args()
-    with connect() as connection:
+    database_url = (
+        os.getenv("DIRECT_DATABASE_URL")
+        if args.command == "preparar-produccion"
+        else None
+    )
+    connector = connect_with_retries if args.command == "preparar-produccion" else connect
+    with connector(database_url) as connection:
         initialize(connection)
         from .multiempresa import initialize_multitenancy
         initialize_multitenancy(connection)
