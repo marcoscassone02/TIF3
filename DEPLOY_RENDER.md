@@ -1,6 +1,6 @@
 # Despliegue horizontal de GrapeSense en Render
 
-Esta guía migra la instalación existente sin perder modelos. La arquitectura final utiliza:
+Esta guía describe la instalación productiva y el procedimiento de mantenimiento. La arquitectura final utiliza:
 
 - un Render Web Service Docker sin estado, capaz de ejecutar varias instancias;
 - Render Postgres con PgBouncer;
@@ -10,14 +10,9 @@ Esta guía migra la instalación existente sin perder modelos. La arquitectura f
 
 La aplicación continúa disponible en <https://grapesense.onrender.com/>. React sigue compilado dentro de la imagen para mantener una sola URL pública. Separarlo en un sitio estático es una optimización opcional y no es necesaria para escalar horizontalmente.
 
-## Por qué la migración tiene dos etapas
+## Estado de la migración
 
-Los modelos existentes se encuentran en el disco `/var/data/models`. El disco no debe retirarse hasta copiarlos al bucket. Por eso existen dos Blueprints:
-
-- `render.yaml`: transición segura; agrega S3, PgBouncer y el worker, pero conserva el disco;
-- `render-horizontal.yaml`: configuración final sin disco, apta para varias instancias.
-
-No sincronizar la configuración final antes de ejecutar `migrar-almacen` y verificar sus resultados.
+La migración inicial fue completada el 2 de diciembre de 2026. Los modelos de Familia Cassone y Bodega Demo Cordillera quedaron almacenados en Cloudflare R2 y se comprobó su carga desde producción. `render.yaml` representa desde entonces la configuración final sin disco local.
 
 ## 1. Verificación local
 
@@ -61,12 +56,12 @@ python -m app.backend.ml.entrenamiento_bodega verificar-almacen
 
 El comando crea un objeto temporal, lo descarga, compara su contenido y lo elimina. Debe responder con `"ok": true`. Esta prueba es más fuerte que `/api/health`, que solamente informa si la configuración está presente.
 
-## 3. Primera sincronización: etapa de migración
+## 3. Sincronización de la infraestructura
 
 Sincronizar `render.yaml`. Render realizará los siguientes cambios:
 
-1. conservará el web service y su disco actual;
-2. activará PgBouncer para PostgreSQL;
+1. mantendrá el web service sin estado y sin disco local;
+2. utilizará PgBouncer para PostgreSQL;
 3. conectará la aplicación mediante `connectionPoolString` y usará
    `connectionString` solamente para la preparación del esquema;
 4. ejecutará `preparar-produccion` una sola vez antes de iniciar las réplicas;
@@ -95,7 +90,7 @@ La respuesta debe incluir:
 }
 ```
 
-## 4. Migrar los modelos del disco a S3
+## 4. Migración excepcional de modelos locales
 
 Abrir **Shell** en el servicio web `grapesense` y ejecutar:
 
@@ -117,7 +112,7 @@ El comando:
 4. actualiza `modelos_bodega.ruta_artefacto` a una URI `s3://...`;
 5. informa cualquier archivo que ya no se encuentre en el disco.
 
-No elimina el archivo original. Esto permite volver atrás mientras se valida la migración.
+El comando se conserva solamente para instalaciones antiguas que aún tengan un disco local. No forma parte de la operación diaria actual.
 
 Listar los modelos y comprobar sus referencias:
 
@@ -132,16 +127,9 @@ Luego realizar una predicción y abrir el análisis del modelo activo. También 
 pendiente → entrenando → completado
 ```
 
-## 5. Pasar a la configuración horizontal
+## 5. Escalamiento horizontal
 
-Sólo después de verificar todos los modelos:
-
-1. reemplazar el contenido de `render.yaml` por la definición verificada de `render-horizontal.yaml` y publicar ese cambio;
-2. sincronizar el Blueprint;
-3. confirmar que el web service ya no tiene un disco asociado;
-4. mantener inicialmente `numInstances: 1`;
-5. repetir predicciones, análisis y entrenamiento;
-6. aumentar manualmente a dos instancias desde **Compute → Manual Scaling**.
+La configuración final mantiene inicialmente `numInstances: 1`. Para probar el escalamiento, aumentar manualmente a dos instancias desde **Compute → Manual Scaling** y repetir predicciones, análisis y entrenamiento.
 
 El balanceador de Render distribuirá las solicitudes. Todas las instancias utilizarán la misma base y el mismo bucket. El modelo activo se descarga una vez en la caché efímera de cada proceso.
 
@@ -203,8 +191,8 @@ uvicorn app.backend.api:app --host 127.0.0.1 --port 8000
 
 - `/api/health` informa `model_storage.shared: true`;
 - el web service no tiene disco persistente;
-- existen al menos dos instancias web durante la prueba;
-- ambas consultan PostgreSQL mediante PgBouncer;
+- la configuración permite aumentar las instancias sin cambiar el código;
+- las réplicas consultan PostgreSQL mediante PgBouncer;
 - una predicción conserva el modelo y la versión utilizada;
 - el análisis carga correctamente un modelo desde S3;
 - el worker completa un entrenamiento aunque la API se redespliegue;

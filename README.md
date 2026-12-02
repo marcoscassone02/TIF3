@@ -15,7 +15,7 @@ La aplicación se encuentra desplegada en **Render** mediante una imagen Docker.
 - un background worker independiente para los entrenamientos;
 - conexión con Open-Meteo para obtener clima histórico y pronósticos.
 
-El paso desde el disco persistente anterior se realiza en dos despliegues para no perder artefactos. `render.yaml` conserva temporalmente el disco durante la migración y `render-horizontal.yaml` describe la configuración final sin disco. Los pasos se encuentran en [`DEPLOY_RENDER.md`](DEPLOY_RENDER.md).
+La migración desde el disco persistente anterior ya fue completada. Los modelos particulares se almacenan en Cloudflare R2 y `render.yaml` contiene la configuración horizontal definitiva sin disco local. Los pasos de operación se encuentran en [`DEPLOY_RENDER.md`](DEPLOY_RENDER.md).
 
 El estado del servicio puede comprobarse mediante [https://grapesense.onrender.com/api/health](https://grapesense.onrender.com/api/health).
 
@@ -99,8 +99,7 @@ Tesis/
 │   └── respaldo_postgresql.sh     # respaldo privado de PostgreSQL
 ├── Dockerfile                     # imagen de producción
 ├── Dockerfile.worker              # imagen Python del worker
-├── render.yaml                    # despliegue transitorio para migrar los modelos
-├── render-horizontal.yaml         # despliegue final horizontal sin disco
+├── render.yaml                    # despliegue horizontal final en Render
 ├── requirements.txt               # dependencias Python
 └── DEPLOY_RENDER.md               # guía de despliegue y operación
 ```
@@ -247,10 +246,10 @@ La tabla `cache_clima` comparte entre réplicas las respuestas climáticas. Los 
 
 ## Despliegue y actualizaciones
 
-La infraestructura se encuentra declarada en dos etapas:
+La infraestructura definitiva se encuentra declarada en [`render.yaml`](render.yaml):
 
-- [`render.yaml`](render.yaml) agrega S3, PgBouncer y el worker, pero conserva temporalmente el disco para migrar los modelos existentes;
-- [`render-horizontal.yaml`](render-horizontal.yaml) elimina el disco y permite aumentar `numInstances` o configurar autoscaling;
+- el servicio web no utiliza disco persistente y permite aumentar `numInstances` o configurar autoscaling;
+- los modelos versionados se almacenan en Cloudflare R2;
 - PostgreSQL conserva todos los datos y funciona como cola durable de entrenamiento;
 - las credenciales del bucket y de la plataforma se configuran como variables secretas de Render.
 

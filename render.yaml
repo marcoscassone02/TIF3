@@ -1,3 +1,5 @@
+# Blueprint final: los modelos viven en R2 y el servicio web no usa discos.
+# `numInstances` puede aumentarse sin cambiar la aplicación.
 services:
   - type: web
     name: grapesense
@@ -9,6 +11,7 @@ services:
     healthCheckPath: /api/health
     preDeployCommand: python -m app.backend.core.base_datos preparar-produccion
     autoDeployTrigger: commit
+    numInstances: 1
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -46,13 +49,6 @@ services:
         value: "1"
       - key: RUN_SCHEMA_ON_STARTUP
         value: "false"
-    # Etapa de migración: se conserva temporalmente para copiar a S3 los
-    # modelos existentes. Debe retirarse después de ejecutar migrar-almacen.
-    disk:
-      name: grapesense-models
-      mountPath: /var/data/models
-      sizeGB: 1
-
   - type: worker
     name: grapesense-worker
     runtime: docker
