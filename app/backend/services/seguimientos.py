@@ -52,7 +52,22 @@ def list_followups(connection, bodega_id, status=None):
                    s.finca_id, f.nombre AS finca, s.cuartel_id, c.nombre AS cuartel,
                    COUNT(m.muestra_id)::integer AS muestras,
                    MAX(m.fecha_medicion) AS ultima_medicion,
-                   MAX(m.numero_muestra)::integer AS ultima_muestra
+                   MAX(m.numero_muestra)::integer AS ultima_muestra,
+                   COALESCE(
+                       JSON_AGG(
+                           JSON_BUILD_OBJECT(
+                               'muestra_id', COALESCE(m.codigo_muestra, m.muestra_id),
+                               'numero_muestra', m.numero_muestra,
+                               'fecha_medicion', m.fecha_medicion,
+                               'tipo_muestra', m.tipo_muestra,
+                               'brix', m."Brix",
+                               'ph', m."pH",
+                               'acidez_total_g_l', m.acidez_total_g_l,
+                               'dias_hasta_cosecha', m.dias_hasta_cosecha
+                           ) ORDER BY m.fecha_medicion, m.numero_muestra
+                       ) FILTER (WHERE m.muestra_id IS NOT NULL),
+                       '[]'::JSON
+                   ) AS mediciones
             FROM seguimientos_uva s
             JOIN fincas f ON f.finca_id = s.finca_id
             LEFT JOIN cuarteles c ON c.cuartel_id = s.cuartel_id

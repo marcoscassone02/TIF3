@@ -1005,13 +1005,16 @@ function FollowupsPanel({
   const [notice, setNotice] = useState("");
   const load = useCallback(async () => {
     try {
-      setItems((await api.getFollowups("pendiente")).items);
+      const nextItems = (await api.getFollowups("pendiente")).items;
+      setItems(nextItems);
+      return nextItems;
     } catch (caught) {
       setError(
         caught instanceof Error
           ? caught.message
           : "No se pudieron cargar los seguimientos",
       );
+      return [];
     }
   }, []);
   useEffect(() => {
@@ -1028,17 +1031,31 @@ function FollowupsPanel({
     options?.cuarteles.filter((item) => item.finca_id === create.finca_id) ??
     [];
 
-  async function run(operation: () => Promise<unknown>, success: string) {
+  async function run(
+    operation: () => Promise<unknown>,
+    success: string,
+    keepAction = false,
+  ) {
     setBusy(true);
     setError("");
     setNotice("");
     try {
       await operation();
       setNotice(success);
-      setAction(null);
+      const activeAction = action;
       setShowCreate(false);
       setEditingId(null);
-      await Promise.all([load(), onChanged()]);
+      const [nextItems] = await Promise.all([load(), onChanged()]);
+      if (keepAction && activeAction) {
+        const refreshed = nextItems.find(
+          (item) => item.seguimiento_id === activeAction.item.seguimiento_id,
+        );
+        setAction(
+          refreshed ? { ...activeAction, item: refreshed } : activeAction,
+        );
+      } else {
+        setAction(null);
+      }
     } catch (caught) {
       setError(
         caught instanceof Error
@@ -1345,6 +1362,7 @@ function FollowupsPanel({
                       measurement,
                     ),
                   `Muestra agregada a ${action.item.codigo}. Los días hasta cosecha quedan pendientes.`,
+                  true,
                 )
               : run(
                   () => api.closeFollowup(action.item.seguimiento_id, harvest),
@@ -1371,6 +1389,49 @@ function FollowupsPanel({
             >
               <X size={18} />
             </button>
+          </div>
+          <div className="followup-history">
+            <div className="followup-history-heading">
+              <div>
+                <strong>Mediciones registradas</strong>
+                <small>
+                  Evolución química del lote antes de agregar la próxima muestra.
+                </small>
+              </div>
+              <span>{action.item.mediciones.length}</span>
+            </div>
+            {action.item.mediciones.length ? (
+              <div className="followup-history-table-wrap">
+                <table className="followup-history-table">
+                  <thead>
+                    <tr>
+                      <th>Muestra</th>
+                      <th>Fecha</th>
+                      <th>Brix</th>
+                      <th>pH</th>
+                      <th>Acidez total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {action.item.mediciones.map((sample) => (
+                      <tr key={sample.muestra_id}>
+                        <td>M{sample.numero_muestra}</td>
+                        <td>{formatDate(sample.fecha_medicion)}</td>
+                        <td>{Number(sample.brix).toFixed(1)} °Bx</td>
+                        <td>{Number(sample.ph).toFixed(2)}</td>
+                        <td>
+                          {Number(sample.acidez_total_g_l).toFixed(1)} g/L
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="followup-history-empty">
+                Todavía no hay mediciones. La que guardes aparecerá aquí.
+              </div>
+            )}
           </div>
           {action.type === "sample" ? (
             <div className="action-fields">

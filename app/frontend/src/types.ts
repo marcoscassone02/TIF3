@@ -166,6 +166,17 @@ export type SampleImportResult = {
   objetivos_cosecha_completados: number
 }
 
+export type FollowupMeasurement = {
+  muestra_id: string
+  numero_muestra: number
+  fecha_medicion: string
+  tipo_muestra: 'seguimiento' | 'cosecha'
+  brix: number
+  ph: number
+  acidez_total_g_l: number
+  dias_hasta_cosecha: number | null
+}
+
 export type Followup = {
   seguimiento_id: number
   codigo: string
@@ -182,6 +193,7 @@ export type Followup = {
   muestras: number
   ultima_medicion: string | null
   ultima_muestra: number | null
+  mediciones: FollowupMeasurement[]
 }
 
 export type Organization = {
