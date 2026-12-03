@@ -82,7 +82,6 @@ const initialForm: PredictionInput = {
   fecha_medicion: today,
   variedad: "Malbec",
   finca_id: 0,
-  cuartel_id: null,
   brix: 18,
   ph: 3.2,
   acidez_total_g_l: 8,
@@ -410,10 +409,6 @@ function PredictionPage({
         finca_id: options.fincas[0].finca_id,
       }));
   }, [options, form.finca_id]);
-  const availableBlocks =
-    options?.cuarteles.filter((block) => block.finca_id === form.finca_id) ??
-    [];
-
   async function submit(event: FormEvent) {
     event.preventDefault();
     setSubmitting(true);
@@ -524,34 +519,12 @@ function PredictionPage({
                     setForm({
                       ...form,
                       finca_id: Number(e.target.value),
-                      cuartel_id: null,
                     })
                   }
                 >
                   {options?.fincas.map((farm) => (
                     <option key={farm.finca_id} value={farm.finca_id}>
                       {farm.nombre}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Cuartel" hint="Opcional">
-                <select
-                  value={form.cuartel_id ?? ""}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      cuartel_id: e.target.value
-                        ? Number(e.target.value)
-                        : null,
-                    })
-                  }
-                >
-                  <option value="">Sin seleccionar</option>
-                  {availableBlocks.map((block) => (
-                    <option key={block.cuartel_id} value={block.cuartel_id}>
-                      {block.nombre}
-                      {block.variedad ? ` · ${block.variedad}` : ""}
                     </option>
                   ))}
                 </select>
@@ -982,7 +955,6 @@ function FollowupsPanel({
   } | null>(null);
   const [create, setCreate] = useState({
     finca_id: 0,
-    cuartel_id: null as number | null,
     variedad: "Malbec",
     vendimia: Number(today.slice(0, 4)),
     fecha_inicio: today,
@@ -1027,10 +999,6 @@ function FollowupsPanel({
         finca_id: options.fincas[0].finca_id,
       }));
   }, [options, create.finca_id]);
-  const createBlocks =
-    options?.cuarteles.filter((item) => item.finca_id === create.finca_id) ??
-    [];
-
   async function run(
     operation: () => Promise<unknown>,
     success: string,
@@ -1100,7 +1068,6 @@ function FollowupsPanel({
             setEditingId(null);
             setCreate({
               finca_id: options?.fincas[0]?.finca_id ?? 0,
-              cuartel_id: null,
               variedad: "Malbec",
               vendimia: Number(today.slice(0, 4)),
               fecha_inicio: today,
@@ -1187,30 +1154,11 @@ function FollowupsPanel({
                   setCreate({
                     ...create,
                     finca_id: Number(e.target.value),
-                    cuartel_id: null,
                   })
                 }
               >
                 {options?.fincas.map((item) => (
                   <option key={item.finca_id} value={item.finca_id}>
-                    {item.nombre}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Cuartel" hint="Opcional">
-              <select
-                value={create.cuartel_id ?? ""}
-                onChange={(e) =>
-                  setCreate({
-                    ...create,
-                    cuartel_id: e.target.value ? Number(e.target.value) : null,
-                  })
-                }
-              >
-                <option value="">Sin seleccionar</option>
-                {createBlocks.map((item) => (
-                  <option key={item.cuartel_id} value={item.cuartel_id}>
                     {item.nombre}
                   </option>
                 ))}
@@ -1228,9 +1176,9 @@ function FollowupsPanel({
                 <option>Cabernet</option>
               </select>
             </Field>
-            <Field label="Referencia propia" hint="Opcional">
+            <Field label="Lote" hint="Opcional">
               <input
-                placeholder="Ej. Cuartel Norte"
+                placeholder="Ej. LOTE-07"
                 value={create.lote_referencia}
                 onChange={(e) =>
                   setCreate({ ...create, lote_referencia: e.target.value })
@@ -1259,17 +1207,14 @@ function FollowupsPanel({
             <div className="followup-code">
               <strong>{item.codigo}</strong>
               <small>
-                {item.lote_referencia || "Sin referencia adicional"}
+                {item.lote_referencia || "Sin lote informado"}
               </small>
             </div>
             <div>
               <strong>
                 {item.variedad} · {item.finca}
               </strong>
-              <small>
-                {item.cuartel ? `${item.cuartel} · ` : ""}inicio{" "}
-                {formatDate(item.fecha_inicio)}
-              </small>
+              <small>Inicio {formatDate(item.fecha_inicio)}</small>
             </div>
             <div>
               <strong>{item.muestras} muestras</strong>
@@ -1310,7 +1255,6 @@ function FollowupsPanel({
                 onClick={() => {
                   setCreate({
                     finca_id: item.finca_id,
-                    cuartel_id: item.cuartel_id,
                     variedad: item.variedad,
                     vendimia: item.vendimia,
                     fecha_inicio: item.fecha_inicio,
@@ -1547,7 +1491,6 @@ function ImportSamples({
 }) {
   const [open, setOpen] = useState(false);
   const [fincaId, setFincaId] = useState(0);
-  const [cuartelId, setCuartelId] = useState<number | null>(null);
   const [csvText, setCsvText] = useState("");
   const [filename, setFilename] = useState("");
   const [overwrite, setOverwrite] = useState(false);
@@ -1558,8 +1501,6 @@ function ImportSamples({
     if (!fincaId && options?.fincas.length)
       setFincaId(options.fincas[0].finca_id);
   }, [options, fincaId]);
-  const blocks =
-    options?.cuarteles.filter((item) => item.finca_id === fincaId) ?? [];
   const rowCount = csvText.trim()
     ? Math.max(0, csvText.trim().split(/\r?\n/).length - 1)
     : 0;
@@ -1641,7 +1582,6 @@ function ImportSamples({
     try {
       const response = await api.importSamples({
         finca_id: fincaId,
-        cuartel_id: cuartelId,
         csv_text: csvText,
         sobrescribir: overwrite,
       });
@@ -1700,28 +1640,10 @@ function ImportSamples({
               <select
                 required
                 value={fincaId || ""}
-                onChange={(e) => {
-                  setFincaId(Number(e.target.value));
-                  setCuartelId(null);
-                }}
+                onChange={(e) => setFincaId(Number(e.target.value))}
               >
                 {options?.fincas.map((item) => (
                   <option key={item.finca_id} value={item.finca_id}>
-                    {item.nombre}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Cuartel" hint="Opcional">
-              <select
-                value={cuartelId ?? ""}
-                onChange={(e) =>
-                  setCuartelId(e.target.value ? Number(e.target.value) : null)
-                }
-              >
-                <option value="">Sin seleccionar</option>
-                {blocks.map((item) => (
-                  <option key={item.cuartel_id} value={item.cuartel_id}>
                     {item.nombre}
                   </option>
                 ))}

@@ -231,14 +231,14 @@ def save_predictions(connection, frame, predictions, model_version, notes=""):
     predicted = pd.Series(predictions, index=frame.index, dtype=float)
     harvest_dates = dates + pd.to_timedelta(predicted.round().astype(int), unit="D")
     prediction_columns = [
-        "bodega_id", "finca_id", "cuartel_id",
+        "bodega_id", "finca_id",
         "muestra_id", "lote_id", "vendimia", "fecha_medicion", *feature_columns,
         "dias_predichos", "fecha_cosecha_estimada", "modelo_version", "notas",
         "clima_pasado_desde", "clima_pasado_hasta", "clima_futuro_desde",
         "clima_futuro_hasta", "origen_clima", "url_clima",
     ]
     output = pd.DataFrame(index=frame.index)
-    for column in ("bodega_id", "finca_id", "cuartel_id", "muestra_id", "lote_id", "vendimia"):
+    for column in ("bodega_id", "finca_id", "muestra_id", "lote_id", "vendimia"):
         output[column] = frame[column] if column in frame else None
     output["fecha_medicion"] = dates.dt.date
     for column in feature_columns:
@@ -349,7 +349,7 @@ def get_samples(bodega_id, limit=100, offset=0, vendimia=None, variedad=None, vi
                futuro_historico_prcp_sum_7d, futuro_historico_wspd_7d,
                futuro_historico_radiacion_sum_7d, futuro_historico_dias_calor_7d,
                dias_hasta_cosecha, fecha_cosecha_efectiva,
-               origen_registro, origen_clima, finca_id, cuartel_id
+               origen_registro, origen_clima, finca_id
         FROM muestras_uva{where}
         ORDER BY fecha_medicion DESC, lote_id, numero_muestra
         LIMIT %s OFFSET %s

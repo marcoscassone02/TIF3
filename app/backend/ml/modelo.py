@@ -120,7 +120,7 @@ def evaluate(path, model_path=MODEL_PATH, show=True):
 
 def predict_date(fecha, variedad, vinedo, brix, ph, acidez, lote_id=None,
                  muestra_id=None, notas="", bodega_id=None, finca_id=None,
-                 cuartel_id=None, latitude=None, longitude=None):
+                 latitude=None, longitude=None):
     from ..services.clima import obtain_climate
     from ..core.base_datos import connect, save_predictions
 
@@ -128,7 +128,6 @@ def predict_date(fecha, variedad, vinedo, brix, ph, acidez, lote_id=None,
     row = {
         "bodega_id": bodega_id,
         "finca_id": finca_id,
-        "cuartel_id": cuartel_id,
         "muestra_id": muestra_id,
         "lote_id": lote_id,
         "vendimia": pd.Timestamp(fecha).year,

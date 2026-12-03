@@ -166,7 +166,7 @@ def complete_harvest_targets(rows):
     return rows
 
 
-def import_samples(connection, *, bodega_id, finca_id, cuartel_id, csv_text, overwrite=False):
+def import_samples(connection, *, bodega_id, finca_id, csv_text, overwrite=False):
     frame = parse_csv(csv_text)
     rows = validate_rows(frame)
     with connection.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -177,13 +177,6 @@ def import_samples(connection, *, bodega_id, finca_id, cuartel_id, csv_text, ove
         farm = cursor.fetchone()
         if farm is None:
             raise ValueError("La finca seleccionada no existe")
-        if cuartel_id is not None:
-            cursor.execute("""
-                SELECT 1 FROM cuarteles WHERE cuartel_id = %s AND finca_id = %s
-                AND bodega_id = %s AND activo
-            """, (cuartel_id, finca_id, bodega_id))
-            if cursor.fetchone() is None:
-                raise ValueError("El cuartel seleccionado no pertenece a la finca")
 
     unique_dates = sorted({row["fecha_medicion"] for row in rows})
     if len(unique_dates) > MAX_CLIMATE_DATES:
@@ -216,11 +209,11 @@ def import_samples(connection, *, bodega_id, finca_id, cuartel_id, csv_text, ove
             internal_id = existing[0] if existing else f"{bodega_id}:{row['codigo_muestra']}"
             values = {
                 **row, **features, "muestra_id": internal_id, "bodega_id": bodega_id,
-                "finca_id": finca_id, "cuartel_id": cuartel_id, "vinedo": farm["nombre"],
+                "finca_id": finca_id, "vinedo": farm["nombre"],
                 "origen_registro": "Importación CSV", "origen_clima": metadata["origen_clima"],
             }
             columns = [
-                "muestra_id", "codigo_muestra", "bodega_id", "finca_id", "cuartel_id",
+                "muestra_id", "codigo_muestra", "bodega_id", "finca_id",
                 "lote_id", "vendimia", "fecha_medicion", "tipo_muestra", "numero_muestra",
                 "variedad", "vinedo", "Brix", "pH", "acidez_total_g_l", *CLIMATE_COLUMNS,
                 "dias_hasta_cosecha", "fecha_cosecha_efectiva", "origen_registro", "origen_clima",

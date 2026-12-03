@@ -20,7 +20,7 @@ def _validate_chemistry(brix, ph, acidity):
         raise ValueError("Brix, pH o acidez están fuera de los rangos admitidos")
 
 
-def _farm_and_block(connection, bodega_id, finca_id, cuartel_id):
+def _farm(connection, bodega_id, finca_id):
     with connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""
             SELECT finca_id, nombre, latitud, longitud FROM fincas
@@ -29,13 +29,6 @@ def _farm_and_block(connection, bodega_id, finca_id, cuartel_id):
         farm = cursor.fetchone()
         if farm is None:
             raise ValueError("La finca seleccionada no existe")
-        if cuartel_id is not None:
-            cursor.execute("""
-                SELECT 1 FROM cuarteles WHERE cuartel_id = %s AND finca_id = %s
-                AND bodega_id = %s AND activo
-            """, (cuartel_id, finca_id, bodega_id))
-            if cursor.fetchone() is None:
-                raise ValueError("El cuartel no pertenece a la finca")
     return farm
 
 
@@ -49,7 +42,7 @@ def list_followups(connection, bodega_id, status=None):
         cursor.execute(f"""
             SELECT s.seguimiento_id, s.codigo, s.lote_referencia, s.variedad,
                    s.vendimia, s.estado, s.fecha_inicio, s.fecha_cosecha_efectiva,
-                   s.finca_id, f.nombre AS finca, s.cuartel_id, c.nombre AS cuartel,
+                   s.finca_id, f.nombre AS finca,
                    COUNT(m.muestra_id)::integer AS muestras,
                    MAX(m.fecha_medicion) AS ultima_medicion,
                    MAX(m.numero_muestra)::integer AS ultima_muestra,
@@ -70,10 +63,9 @@ def list_followups(connection, bodega_id, status=None):
                    ) AS mediciones
             FROM seguimientos_uva s
             JOIN fincas f ON f.finca_id = s.finca_id
-            LEFT JOIN cuarteles c ON c.cuartel_id = s.cuartel_id
             LEFT JOIN muestras_uva m ON m.seguimiento_id = s.seguimiento_id
             WHERE s.bodega_id = %s {status_filter}
-            GROUP BY s.seguimiento_id, f.nombre, c.nombre
+            GROUP BY s.seguimiento_id, f.nombre
             ORDER BY (s.estado = 'pendiente') DESC, s.fecha_inicio DESC, s.seguimiento_id DESC
         """, params)
         return cursor.fetchall()
@@ -97,23 +89,23 @@ def _next_lot_code(connection, bodega_id, farm_name, variety):
     return f"{prefix}{max(numbers, default=0) + 1:03d}"
 
 
-def create_followup(connection, *, bodega_id, finca_id, cuartel_id, variety, vintage, start_date, lot_reference=None):
+def create_followup(connection, *, bodega_id, finca_id, variety, vintage, start_date, lot_reference=None):
     if start_date > date.today():
         raise ValueError("La fecha inicial no puede estar en el futuro")
     if not 2000 <= vintage <= 2100:
         raise ValueError("La vendimia está fuera de rango")
-    farm = _farm_and_block(connection, bodega_id, finca_id, cuartel_id)
+    farm = _farm(connection, bodega_id, finca_id)
     with connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", (int(bodega_id),))
         code = _next_lot_code(connection, bodega_id, farm["nombre"], variety)
         cursor.execute("""
             INSERT INTO seguimientos_uva
-                (bodega_id, finca_id, cuartel_id, codigo, lote_referencia,
+                (bodega_id, finca_id, codigo, lote_referencia,
                  variedad, vendimia, fecha_inicio)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             RETURNING seguimiento_id, codigo, lote_referencia, variedad, vendimia,
-                      estado, fecha_inicio, finca_id, cuartel_id
-        """, (bodega_id, finca_id, cuartel_id, code, lot_reference or None,
+                      estado, fecha_inicio, finca_id
+        """, (bodega_id, finca_id, code, lot_reference or None,
               variety.strip(), vintage, start_date))
         result = cursor.fetchone()
         result["finca"] = farm["nombre"]
@@ -121,14 +113,14 @@ def create_followup(connection, *, bodega_id, finca_id, cuartel_id, variety, vin
     return result
 
 
-def update_followup(connection, *, bodega_id, seguimiento_id, finca_id, cuartel_id,
+def update_followup(connection, *, bodega_id, seguimiento_id, finca_id,
                     variety, vintage, start_date, lot_reference=None):
     tracking = _get_followup(connection, bodega_id, seguimiento_id)
     if start_date > date.today():
         raise ValueError("La fecha inicial no puede estar en el futuro")
     if not 2000 <= vintage <= 2100:
         raise ValueError("La vendimia está fuera de rango")
-    farm = _farm_and_block(connection, bodega_id, finca_id, cuartel_id)
+    farm = _farm(connection, bodega_id, finca_id)
     with connection.cursor() as cursor:
         cursor.execute("SELECT MIN(fecha_medicion) FROM muestras_uva WHERE seguimiento_id = %s", (seguimiento_id,))
         first_measurement = cursor.fetchone()[0]
@@ -160,11 +152,11 @@ def update_followup(connection, *, bodega_id, seguimiento_id, finca_id, cuartel_
         visible_id = f"{code}_{vintage}_{sample['fecha_medicion'].strftime('%Y%m%d')}"
         assignments = [
             "muestra_id = %s", "codigo_muestra = %s", "lote_id = %s", "vendimia = %s",
-            "finca_id = %s", "cuartel_id = %s", "variedad = %s", "vinedo = %s",
+            "finca_id = %s", "variedad = %s", "vinedo = %s",
             "fecha_actualizacion = NOW()",
         ]
         values = [f"{bodega_id}:{visible_id}", visible_id, code, vintage, finca_id,
-                  cuartel_id, variety.strip(), farm["nombre"]]
+                  variety.strip(), farm["nombre"]]
         if features is not None:
             assignments.extend(f"{column} = %s" for column in CLIMATE_COLUMNS)
             assignments.append("origen_clima = %s")
@@ -178,13 +170,13 @@ def update_followup(connection, *, bodega_id, seguimiento_id, finca_id, cuartel_
             )
     with connection.cursor(cursor_factory=RealDictCursor) as cursor:
         cursor.execute("""
-            UPDATE seguimientos_uva SET finca_id = %s, cuartel_id = %s, codigo = %s,
+            UPDATE seguimientos_uva SET finca_id = %s, codigo = %s,
                 lote_referencia = %s, variedad = %s, vendimia = %s, fecha_inicio = %s,
                 fecha_actualizacion = NOW()
             WHERE seguimiento_id = %s AND bodega_id = %s
             RETURNING seguimiento_id, codigo, lote_referencia, variedad, vendimia,
-                      estado, fecha_inicio, finca_id, cuartel_id
-        """, (finca_id, cuartel_id, code, lot_reference or None, variety.strip(), vintage,
+                      estado, fecha_inicio, finca_id
+        """, (finca_id, code, lot_reference or None, variety.strip(), vintage,
               start_date, seguimiento_id, bodega_id))
         result = cursor.fetchone()
         result["finca"] = farm["nombre"]
@@ -243,7 +235,7 @@ def _store_sample(connection, tracking, measurement_date, brix, ph, acidity, sam
         values = {
             "muestra_id": f"{tracking['bodega_id']}:{sample_code}",
             "codigo_muestra": sample_code, "bodega_id": tracking["bodega_id"],
-            "finca_id": tracking["finca_id"], "cuartel_id": tracking["cuartel_id"],
+            "finca_id": tracking["finca_id"],
             "seguimiento_id": tracking["seguimiento_id"], "lote_id": tracking["codigo"],
             "vendimia": tracking["vendimia"], "fecha_medicion": measurement_date,
             "tipo_muestra": sample_type, "numero_muestra": number,
@@ -254,7 +246,7 @@ def _store_sample(connection, tracking, measurement_date, brix, ph, acidity, sam
             "origen_registro": "Seguimiento operativo", "origen_clima": metadata["origen_clima"],
         }
         columns = [
-            "muestra_id", "codigo_muestra", "bodega_id", "finca_id", "cuartel_id",
+            "muestra_id", "codigo_muestra", "bodega_id", "finca_id",
             "seguimiento_id", "lote_id", "vendimia", "fecha_medicion", "tipo_muestra",
             "numero_muestra", "variedad", "vinedo", "Brix", "pH", "acidez_total_g_l",
             *CLIMATE_COLUMNS, "dias_hasta_cosecha", "fecha_cosecha_efectiva",

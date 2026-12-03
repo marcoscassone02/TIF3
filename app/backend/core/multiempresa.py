@@ -59,18 +59,6 @@ ALTER TABLE usuarios ADD CONSTRAINT usuarios_ambito_check CHECK (
     OR (rol IN ('admin', 'usuario') AND bodega_id IS NOT NULL)
 );
 
-CREATE TABLE IF NOT EXISTS cuarteles (
-    cuartel_id BIGSERIAL PRIMARY KEY,
-    bodega_id BIGINT NOT NULL REFERENCES bodegas(bodega_id),
-    finca_id BIGINT NOT NULL REFERENCES fincas(finca_id),
-    nombre TEXT NOT NULL,
-    variedad TEXT,
-    hectareas DOUBLE PRECISION CHECK (hectareas IS NULL OR hectareas > 0),
-    activo BOOLEAN NOT NULL DEFAULT TRUE,
-    fecha_creacion TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (finca_id, nombre)
-);
-
 CREATE TABLE IF NOT EXISTS modelos_bodega (
     modelo_bodega_id BIGSERIAL PRIMARY KEY,
     bodega_id BIGINT NOT NULL REFERENCES bodegas(bodega_id),
@@ -106,7 +94,6 @@ CREATE TABLE IF NOT EXISTS seguimientos_uva (
     seguimiento_id BIGSERIAL PRIMARY KEY,
     bodega_id BIGINT NOT NULL REFERENCES bodegas(bodega_id),
     finca_id BIGINT NOT NULL REFERENCES fincas(finca_id),
-    cuartel_id BIGINT REFERENCES cuarteles(cuartel_id),
     codigo TEXT NOT NULL,
     lote_referencia TEXT,
     variedad TEXT NOT NULL,
@@ -121,7 +108,6 @@ CREATE TABLE IF NOT EXISTS seguimientos_uva (
 
 ALTER TABLE muestras_uva ADD COLUMN IF NOT EXISTS bodega_id BIGINT REFERENCES bodegas(bodega_id);
 ALTER TABLE muestras_uva ADD COLUMN IF NOT EXISTS finca_id BIGINT REFERENCES fincas(finca_id);
-ALTER TABLE muestras_uva ADD COLUMN IF NOT EXISTS cuartel_id BIGINT REFERENCES cuarteles(cuartel_id);
 ALTER TABLE muestras_uva ADD COLUMN IF NOT EXISTS codigo_muestra TEXT;
 ALTER TABLE muestras_uva ADD COLUMN IF NOT EXISTS fecha_cosecha_efectiva DATE;
 ALTER TABLE muestras_uva ADD COLUMN IF NOT EXISTS origen_registro TEXT;
@@ -129,20 +115,25 @@ ALTER TABLE muestras_uva ADD COLUMN IF NOT EXISTS origen_clima TEXT;
 ALTER TABLE muestras_uva ADD COLUMN IF NOT EXISTS seguimiento_id BIGINT REFERENCES seguimientos_uva(seguimiento_id);
 ALTER TABLE predicciones_uva ADD COLUMN IF NOT EXISTS bodega_id BIGINT REFERENCES bodegas(bodega_id);
 ALTER TABLE predicciones_uva ADD COLUMN IF NOT EXISTS finca_id BIGINT REFERENCES fincas(finca_id);
-ALTER TABLE predicciones_uva ADD COLUMN IF NOT EXISTS cuartel_id BIGINT REFERENCES cuarteles(cuartel_id);
 CREATE INDEX IF NOT EXISTS muestras_uva_bodega_fecha_idx ON muestras_uva (bodega_id, fecha_medicion DESC);
 CREATE INDEX IF NOT EXISTS muestras_uva_bodega_codigo_idx ON muestras_uva (bodega_id, codigo_muestra);
 CREATE INDEX IF NOT EXISTS muestras_uva_seguimiento_idx ON muestras_uva (seguimiento_id, fecha_medicion);
 CREATE INDEX IF NOT EXISTS seguimientos_uva_bodega_estado_idx ON seguimientos_uva (bodega_id, estado, fecha_inicio DESC);
 CREATE INDEX IF NOT EXISTS predicciones_uva_bodega_fecha_idx ON predicciones_uva (bodega_id, fecha_creacion DESC);
 CREATE INDEX IF NOT EXISTS fincas_bodega_idx ON fincas (bodega_id);
-CREATE INDEX IF NOT EXISTS cuarteles_bodega_idx ON cuarteles (bodega_id);
 CREATE INDEX IF NOT EXISTS usuarios_bodega_idx ON usuarios (bodega_id);
 CREATE INDEX IF NOT EXISTS entrenamientos_modelo_bodega_fecha_idx
     ON entrenamientos_modelo (bodega_id, fecha_solicitud DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS entrenamientos_modelo_unico_en_curso_idx
     ON entrenamientos_modelo (bodega_id)
     WHERE estado IN ('pendiente', 'entrenando');
+
+-- Limpieza idempotente de la estructura anterior. Los lotes se identifican con
+-- lote_id/codigo y ya no existe una entidad intermedia entre finca y lote.
+ALTER TABLE seguimientos_uva DROP COLUMN IF EXISTS cuartel_id;
+ALTER TABLE muestras_uva DROP COLUMN IF EXISTS cuartel_id;
+ALTER TABLE predicciones_uva DROP COLUMN IF EXISTS cuartel_id;
+DROP TABLE IF EXISTS cuarteles;
 """
 
 
@@ -223,17 +214,6 @@ def list_farms(connection, bodega_id):
         cursor.execute("""
             SELECT finca_id, nombre, latitud, longitud, activa
             FROM fincas WHERE bodega_id = %s AND activa ORDER BY nombre
-        """, (bodega_id,))
-        return cursor.fetchall()
-
-
-def list_blocks(connection, bodega_id):
-    with connection.cursor(cursor_factory=RealDictCursor) as cursor:
-        cursor.execute("""
-            SELECT c.cuartel_id, c.finca_id, f.nombre AS finca, c.nombre,
-                   c.variedad, c.hectareas, c.activo
-            FROM cuarteles c JOIN fincas f ON f.finca_id = c.finca_id
-            WHERE c.bodega_id = %s ORDER BY f.nombre, c.nombre
         """, (bodega_id,))
         return cursor.fetchall()
 

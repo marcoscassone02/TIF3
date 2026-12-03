@@ -28,7 +28,6 @@ export type PredictionInput = {
   fecha_medicion: string
   variedad: string
   finca_id: number
-  cuartel_id: number | null
   brix: number
   ph: number
   acidez_total_g_l: number
@@ -153,8 +152,7 @@ export type User = {
 }
 
 export type Farm = { finca_id: number; nombre: string; latitud: number; longitud: number; activa: boolean }
-export type Block = { cuartel_id: number; finca_id: number; finca?: string; nombre: string; variedad: string | null; hectareas: number | null; activo: boolean }
-export type AppOptions = { variedades: string[]; fincas: Farm[]; cuarteles: Block[]; fecha_maxima: string }
+export type AppOptions = { variedades: string[]; fincas: Farm[]; fecha_maxima: string }
 
 export type SampleImportResult = {
   filas_recibidas: number
@@ -188,8 +186,6 @@ export type Followup = {
   fecha_cosecha_efectiva: string | null
   finca_id: number
   finca: string
-  cuartel_id: number | null
-  cuartel: string | null
   muestras: number
   ultima_medicion: string | null
   ultima_muestra: number | null

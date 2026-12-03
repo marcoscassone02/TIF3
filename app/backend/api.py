@@ -36,7 +36,7 @@ from .services.seguimientos import (
 )
 from .core.multiempresa import (
     DEFAULT_SLUG, bootstrap_required, get_tenant, initialize_multitenancy,
-    list_blocks, list_farms, unique_slug,
+    list_farms, unique_slug,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -65,7 +65,6 @@ class PredictionInput(BaseModel):
     fecha_medicion: date
     variedad: Literal["Malbec", "Syrah", "Cabernet"]
     finca_id: int
-    cuartel_id: int | None = None
     brix: float = Field(ge=10, le=30)
     ph: float = Field(ge=2.5, le=4.5)
     acidez_total_g_l: float = Field(ge=2, le=15)
@@ -88,7 +87,6 @@ class PredictionInput(BaseModel):
 
 class SampleImportInput(BaseModel):
     finca_id: int
-    cuartel_id: int | None = None
     csv_text: str = Field(min_length=1, max_length=2_000_000)
     sobrescribir: bool = False
 
@@ -102,7 +100,6 @@ class SampleEditInput(BaseModel):
 
 class FollowupInput(BaseModel):
     finca_id: int
-    cuartel_id: int | None = None
     variedad: str = Field(min_length=1, max_length=80)
     vendimia: int = Field(ge=2000, le=2100)
     fecha_inicio: date
@@ -287,11 +284,9 @@ def options(user: Annotated[CurrentUser, Depends(get_current_user)]):
     with connect() as connection:
         prepare(connection)
         farms = list_farms(connection, user.bodega_id)
-        blocks = list_blocks(connection, user.bodega_id)
     return {
         "variedades": ["Malbec", "Syrah", "Cabernet"],
         "fincas": farms,
-        "cuarteles": blocks,
         "fecha_maxima": date.today().isoformat(),
     }
 
@@ -308,19 +303,12 @@ def create_prediction(payload: PredictionInput, user: PredictionUser):
             farm = cursor.fetchone()
             if farm is None:
                 raise HTTPException(status_code=404, detail="Finca no encontrada")
-            if payload.cuartel_id is not None:
-                cursor.execute("""
-                    SELECT 1 FROM cuarteles WHERE cuartel_id = %s AND finca_id = %s
-                    AND bodega_id = %s AND activo
-                """, (payload.cuartel_id, payload.finca_id, user.bodega_id))
-                if cursor.fetchone() is None:
-                    raise HTTPException(status_code=404, detail="Cuartel no encontrado")
     try:
         return predict_date(
             payload.fecha_medicion, payload.variedad, farm["nombre"], payload.brix,
             payload.ph, payload.acidez_total_g_l, payload.lote_id,
             payload.muestra_id or None, payload.notas, user.bodega_id,
-            payload.finca_id, payload.cuartel_id, farm["latitud"], farm["longitud"],
+            payload.finca_id, farm["latitud"], farm["longitud"],
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -373,8 +361,8 @@ def start_followup(payload: FollowupInput, user: PredictionUser):
             prepare(connection)
             item = create_followup(
                 connection, bodega_id=user.bodega_id, finca_id=payload.finca_id,
-                cuartel_id=payload.cuartel_id, variety=payload.variedad,
-                vintage=payload.vendimia, start_date=payload.fecha_inicio,
+                variety=payload.variedad, vintage=payload.vendimia,
+                start_date=payload.fecha_inicio,
                 lot_reference=(payload.lote_referencia or "").strip() or None,
             )
         return {key: serialize(value) for key, value in item.items()}
@@ -389,8 +377,8 @@ def edit_followup(followup_id: int, payload: FollowupInput, user: PredictionUser
             prepare(connection)
             item = update_followup(
                 connection, bodega_id=user.bodega_id, seguimiento_id=followup_id,
-                finca_id=payload.finca_id, cuartel_id=payload.cuartel_id,
-                variety=payload.variedad, vintage=payload.vendimia,
+                finca_id=payload.finca_id, variety=payload.variedad,
+                vintage=payload.vendimia,
                 start_date=payload.fecha_inicio,
                 lot_reference=(payload.lote_referencia or "").strip() or None,
             )
@@ -458,8 +446,7 @@ def upload_samples(payload: SampleImportInput, user: PredictionUser):
             prepare(connection)
             return import_samples(
                 connection, bodega_id=user.bodega_id, finca_id=payload.finca_id,
-                cuartel_id=payload.cuartel_id, csv_text=payload.csv_text,
-                overwrite=payload.sobrescribir,
+                csv_text=payload.csv_text, overwrite=payload.sobrescribir,
             )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -660,19 +647,14 @@ def remove_farm(farm_id: int, user: AdminUser):
                 SELECT
                     (SELECT COUNT(*) FROM muestras_uva WHERE finca_id = %s) +
                     (SELECT COUNT(*) FROM predicciones_uva WHERE finca_id = %s) +
-                    (SELECT COUNT(*) FROM seguimientos_uva WHERE finca_id = %s) +
-                    (SELECT COUNT(*) FROM cuarteles WHERE finca_id = %s)
-            """, (farm_id, farm_id, farm_id, farm_id))
+                    (SELECT COUNT(*) FROM seguimientos_uva WHERE finca_id = %s)
+            """, (farm_id, farm_id, farm_id))
             related = cursor.fetchone()[0]
             if related:
                 # Se oculta de la operacion cotidiana, pero se conserva la referencia
                 # para no romper la trazabilidad de muestras y predicciones historicas.
                 cursor.execute(
                     "UPDATE fincas SET activa = FALSE WHERE finca_id = %s AND bodega_id = %s",
-                    (farm_id, user.bodega_id),
-                )
-                cursor.execute(
-                    "UPDATE cuarteles SET activo = FALSE WHERE finca_id = %s AND bodega_id = %s",
                     (farm_id, user.bodega_id),
                 )
             else:

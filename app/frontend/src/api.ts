@@ -73,7 +73,7 @@ export const api = {
   getSampleSummary: () => request<SampleSummary>('/api/samples/summary'),
   exportSamples: (filters: SampleFilters = {}) =>
     request<{ items: Sample[]; total: number }>(`/api/samples/export?${queryString(filters)}`),
-  importSamples: (data: { finca_id: number; cuartel_id: number | null; csv_text: string; sobrescribir: boolean }) =>
+  importSamples: (data: { finca_id: number; csv_text: string; sobrescribir: boolean }) =>
     request<SampleImportResult>('/api/samples/import', { method: 'POST', body: JSON.stringify(data) }),
   updateSample: (id: string, data: { fecha_medicion: string; brix: number; ph: number; acidez_total_g_l: number }) =>
     request<{ muestra_id: string; fecha_medicion: string; clima_recalculado: boolean }>(`/api/samples/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) }),
@@ -81,9 +81,9 @@ export const api = {
     request<{ eliminada: string; seguimiento_reabierto: boolean }>(`/api/samples/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getFollowups: (estado?: 'pendiente' | 'cosechado') =>
     request<{ items: Followup[] }>(`/api/followups${estado ? `?estado=${estado}` : ''}`),
-  createFollowup: (data: { finca_id: number; cuartel_id: number | null; variedad: string; vendimia: number; fecha_inicio: string; lote_referencia: string }) =>
+  createFollowup: (data: { finca_id: number; variedad: string; vendimia: number; fecha_inicio: string; lote_referencia: string }) =>
     request<Followup>('/api/followups', { method: 'POST', body: JSON.stringify(data) }),
-  updateFollowup: (id: number, data: { finca_id: number; cuartel_id: number | null; variedad: string; vendimia: number; fecha_inicio: string; lote_referencia: string }) =>
+  updateFollowup: (id: number, data: { finca_id: number; variedad: string; vendimia: number; fecha_inicio: string; lote_referencia: string }) =>
     request<Followup>(`/api/followups/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteFollowup: (id: number) =>
     request<{ eliminado: string; muestras_eliminadas: number }>(`/api/followups/${id}`, { method: 'DELETE' }),
